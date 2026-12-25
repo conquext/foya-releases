@@ -1,0 +1,38 @@
+# Try Foya on your own computer: the web app on http://localhost:8080, no domain, no
+# certificate, no mail ports. It can connect an existing mailbox over IMAP; hosting your own
+# domain's mail needs a server, see compose.yaml.
+#
+#   mkdir -p secrets
+#   openssl rand -base64 32 > secrets/kek
+#   openssl rand -hex 32 > secrets/pepper
+#   openssl rand -hex 32 > secrets/jwt_seed
+#   docker compose -f compose.local.yaml up -d
+#   docker compose -f compose.local.yaml logs foya    # open the /setup link it prints
+services:
+  foya:
+    image: ghcr.io/conquext/foya:0.1.0
+    restart: unless-stopped
+    environment:
+      APP_URL: http://localhost:8080
+      # No mail server on a laptop: connecting existing mailboxes still works.
+      FOYA_HOSTED_MAIL: "off"
+      FOYA_SMTP_ADDR: ""
+      FOYA_SUBMISSION_ADDR: ""
+      FOYA_SUBMISSIONS_ADDR: ""
+      FOYA_IMAP_ADDR: ""
+      FOYA_KEK_FILE: /run/secrets/kek
+      FOYA_PEPPER_FILE: /run/secrets/pepper
+      FOYA_JWT_SEED_FILE: /run/secrets/jwt_seed
+    secrets: [kek, pepper, jwt_seed]
+    volumes:
+      - foya-data:/data
+    ports:
+      - "127.0.0.1:8080:8080"
+
+secrets:
+  kek: { file: ./secrets/kek }
+  pepper: { file: ./secrets/pepper }
+  jwt_seed: { file: ./secrets/jwt_seed }
+
+volumes:
+  foya-data:

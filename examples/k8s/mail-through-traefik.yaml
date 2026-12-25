@@ -1,0 +1,70 @@
+# Optional, instead of the foya-mail LoadBalancer in foya.yaml: mail through k3s's Traefik as
+# TCP with the PROXY protocol. Then set in the foya ConfigMap:
+#   FOYA_PROXY_PROTOCOL: smtp,submission,submissions,imap
+# and keep FOYA_TRUSTED_PROXIES at the pod network (10.42.0.0/16), and delete the foya-mail
+# Service. 465 and 993 pass TLS through to Foya.
+#
+# k3s's Traefik needs the mail entry points (HelmChartConfig, applied in kube-system):
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    ports:
+      smtp:        { port: 2525, exposedPort: 25,  expose: { default: true }, protocol: TCP }
+      submission:  { port: 2587, exposedPort: 587, expose: { default: true }, protocol: TCP }
+      submissions: { port: 2465, exposedPort: 465, expose: { default: true }, protocol: TCP }
+      imap:        { port: 2993, exposedPort: 993, expose: { default: true }, protocol: TCP }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: foya-mail-internal
+  namespace: foya
+spec:
+  selector: { app: foya }
+  ports:
+    - { name: smtp, port: 2525, targetPort: smtp }
+    - { name: submission, port: 2587, targetPort: submission }
+    - { name: submissions, port: 2465, targetPort: submissions }
+    - { name: imap, port: 2993, targetPort: imap }
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteTCP
+metadata: { name: foya-smtp, namespace: foya }
+spec:
+  entryPoints: [smtp]
+  routes:
+    - match: HostSNI(`*`)
+      services: [{ name: foya-mail-internal, port: 2525, proxyProtocol: { version: 2 } }]
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteTCP
+metadata: { name: foya-submission, namespace: foya }
+spec:
+  entryPoints: [submission]
+  routes:
+    - match: HostSNI(`*`)
+      services: [{ name: foya-mail-internal, port: 2587, proxyProtocol: { version: 2 } }]
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteTCP
+metadata: { name: foya-submissions, namespace: foya }
+spec:
+  entryPoints: [submissions]
+  routes:
+    - match: HostSNI(`mail.northwind.com`)
+      services: [{ name: foya-mail-internal, port: 2465, proxyProtocol: { version: 2 } }]
+  tls: { passthrough: true }
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteTCP
+metadata: { name: foya-imap, namespace: foya }
+spec:
+  entryPoints: [imap]
+  routes:
+    - match: HostSNI(`mail.northwind.com`)
+      services: [{ name: foya-mail-internal, port: 2993, proxyProtocol: { version: 2 } }]
+  tls: { passthrough: true }

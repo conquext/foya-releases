@@ -1,0 +1,32 @@
+[Unit]
+Description=Foya mail server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=foya
+Group=foya
+EnvironmentFile=/etc/foya/foya.env
+ExecStart=/usr/local/bin/foya serve
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=30
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/foya
+WorkingDirectory=/var/lib/foya
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

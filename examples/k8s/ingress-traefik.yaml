@@ -1,0 +1,29 @@
+# The web app through k3s's Traefik, with a cert-manager certificate for the app host and each
+# hosted domain's mta-sts host (the MTA-STS policy is served there). Needs cert-manager and a
+# ClusterIssuer named letsencrypt.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: foya-tls
+  namespace: foya
+spec:
+  secretName: foya-tls
+  issuerRef: { name: letsencrypt, kind: ClusterIssuer }
+  dnsNames:
+    - mail.northwind.com
+    - mta-sts.northwind.com
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: foya
+  namespace: foya
+spec:
+  entryPoints: [websecure]
+  routes:
+    - match: Host(`mail.northwind.com`) || Host(`mta-sts.northwind.com`)
+      kind: Rule
+      services:
+        - { name: foya-web, port: 8080 }
+  tls:
+    secretName: foya-tls

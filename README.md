@@ -26,4 +26,14 @@ inside), `SHA256SUMS`, and `SHA256SUMS.minisig`.
    foya doctor
    ```
 
+## Docker, Kubernetes and other setups
+
+```sh
+docker pull ghcr.io/conquext/foya:<version>
+```
+
+[`examples/`](examples/) has a ready setup for each way of running it: Docker Compose (alone,
+behind Traefik, or with Postgres), a laptop trial on localhost, k3s and Kubernetes, a Dockerfile
+for your own registry, and systemd by hand.
+
 Free up to 5 mailboxes with no key. More mailboxes: [licence.foya.ng](https://licence.foya.ng/buy).

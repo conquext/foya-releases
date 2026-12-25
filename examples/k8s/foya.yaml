@@ -1,0 +1,120 @@
+# Foya on k3s or any Kubernetes: one replica (one process runs the background work),
+# a volume for SQLite and stored mail, settings from the ConfigMap, secrets and the certificate
+# as mounted files (renewals are picked up within a minute, Secret symlink swaps included).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: foya
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: foya
+  namespace: foya
+data:
+  APP_URL: https://mail.northwind.com
+  FOYA_DOMAIN: northwind.com
+  FOYA_SMTP_HOSTNAME: mail.northwind.com
+  FOYA_TLS_MODE: proxy
+  # The certificate cert-manager keeps in the foya-tls Secret, for the mail ports.
+  FOYA_TLS_CERT: /certs/tls.crt
+  FOYA_TLS_KEY: /certs/tls.key
+  # Traefik's pods (k3s pod network): their X-Forwarded-* and PROXY headers count.
+  FOYA_TRUSTED_PROXIES: 10.42.0.0/16
+  FOYA_KEK_FILE: /secrets/kek
+  FOYA_PEPPER_FILE: /secrets/pepper
+  FOYA_JWT_SEED_FILE: /secrets/jwt-seed
+  # Open https://mail.northwind.com/setup and paste this token (from foya-secrets) to make the
+  # first organization; nothing secret is logged.
+  FOYA_SETUP_TOKEN_FILE: /secrets/setup-token
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: foya
+  namespace: foya
+spec:
+  serviceName: foya
+  replicas: 1           # one process; a second would only serve HTTP
+  selector:
+    matchLabels: { app: foya }
+  template:
+    metadata:
+      labels: { app: foya }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      containers:
+        - name: foya
+          image: ghcr.io/conquext/foya:0.1.0   # pin a version; a new release means a new tag here
+          args: ["serve"]
+          envFrom:
+            - configMapRef: { name: foya }
+          ports:
+            - { name: http, containerPort: 8080 }
+            - { name: smtp, containerPort: 2525 }
+            - { name: submission, containerPort: 2587 }
+            - { name: submissions, containerPort: 2465 }
+            - { name: imap, containerPort: 2993 }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: secrets, mountPath: /secrets, readOnly: true }
+            - { name: certs, mountPath: /certs, readOnly: true }
+            - { name: tmp, mountPath: /tmp }   # the root filesystem is read-only
+      volumes:
+        - name: secrets
+          secret: { secretName: foya-secrets }
+        - name: certs
+          secret: { secretName: foya-tls }
+        - name: tmp
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: { storage: 10Gi }
+---
+# The web app, for the Ingress.
+apiVersion: v1
+kind: Service
+metadata:
+  name: foya-web
+  namespace: foya
+spec:
+  selector: { app: foya }
+  ports:
+    - { name: http, port: 8080, targetPort: http }
+---
+# Mail ports straight to Foya (k3s ServiceLB, MetalLB or a cloud load balancer). Local keeps
+# each client's real address, so no PROXY protocol is needed on this path.
+apiVersion: v1
+kind: Service
+metadata:
+  name: foya-mail
+  namespace: foya
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector: { app: foya }
+  ports:
+    - { name: smtp, port: 25, targetPort: smtp }
+    - { name: submission, port: 587, targetPort: submission }
+    - { name: submissions, port: 465, targetPort: submissions }
+    - { name: imap, port: 993, targetPort: imap }

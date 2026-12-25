@@ -1,0 +1,77 @@
+# Foya on Postgres instead of SQLite, otherwise as compose.yaml (Foya serves HTTPS itself).
+# Two database roles: foya_owner runs the migrations and owns the tables; foya_app, which Foya
+# serves with, only reads and writes rows, under row-level security.
+#
+#   1. DNS and ports as in compose.yaml.
+#   2. Secrets (keep secrets/kek safe: without it nothing stored can be read):
+#        mkdir -p secrets
+#        openssl rand -base64 32 > secrets/kek
+#        openssl rand -hex 32 > secrets/pepper
+#        openssl rand -hex 32 > secrets/jwt_seed
+#        openssl rand -hex 24 > secrets/pg_owner_password
+#        openssl rand -hex 24 > secrets/pg_app_password
+#        echo "postgres://foya_owner:$(cat secrets/pg_owner_password)@db:5432/foya" > secrets/database_owner_url
+#        echo "postgres://foya_app:$(cat secrets/pg_app_password)@db:5432/foya" > secrets/database_url
+#   3. docker compose -f compose.postgres.yaml up -d, then open the /setup link from the logs.
+#
+# initdb/10-app-role.sh makes foya_app the first time the database volume starts empty.
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: foya_owner
+      POSTGRES_DB: foya
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_owner_password
+    secrets: [pg_owner_password, pg_app_password]
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "foya_owner", "-d", "foya"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  foya:
+    image: ghcr.io/conquext/foya:0.1.0 # pin a version; upgrading is a new tag here
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      APP_URL: https://mail.northwind.com
+      FOYA_DOMAIN: northwind.com
+      FOYA_SMTP_HOSTNAME: mail.northwind.com
+      FOYA_TLS_MODE: acme
+      # Keeping this line means you accept Let's Encrypt's terms: https://letsencrypt.org/repository/
+      FOYA_ACME_TERMS: agreed
+      # The image defaults to SQLite; empty gives way to the file.
+      DATABASE_URL: ""
+      DATABASE_URL_FILE: /run/secrets/database_url
+      DATABASE_OWNER_URL_FILE: /run/secrets/database_owner_url
+      FOYA_KEK_FILE: /run/secrets/kek
+      FOYA_PEPPER_FILE: /run/secrets/pepper
+      FOYA_JWT_SEED_FILE: /run/secrets/jwt_seed
+    secrets: [kek, pepper, jwt_seed, database_url, database_owner_url]
+    volumes:
+      - foya-data:/data # certificates are in the database; stored mail stays here
+    ports:
+      - "443:8443"
+      - "80:8080"
+      - "25:2525"
+      - "587:2587"
+      - "465:2465"
+      - "993:2993"
+
+secrets:
+  kek: { file: ./secrets/kek }
+  pepper: { file: ./secrets/pepper }
+  jwt_seed: { file: ./secrets/jwt_seed }
+  pg_owner_password: { file: ./secrets/pg_owner_password }
+  pg_app_password: { file: ./secrets/pg_app_password }
+  database_url: { file: ./secrets/database_url }
+  database_owner_url: { file: ./secrets/database_owner_url }
+
+volumes:
+  db-data:
+  foya-data:

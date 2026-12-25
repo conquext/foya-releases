@@ -1,0 +1,52 @@
+# Foya with Docker Compose, nothing in front: Foya serves HTTPS itself with a free Let's Encrypt
+# certificate, and takes the mail ports. SQLite and stored mail live in one volume.
+#
+#   1. Point mail.northwind.com at this host (DNS only, no CDN proxy). Open ports 80, 443, 25,
+#      587, 465 and 993.
+#   2. Make the three secrets (keep secrets/kek safe: without it nothing stored can be read):
+#        mkdir -p secrets
+#        openssl rand -base64 32 > secrets/kek
+#        openssl rand -hex 32 > secrets/pepper
+#        openssl rand -hex 32 > secrets/jwt_seed
+#   3. Change northwind.com below to your domain, then: docker compose up -d
+#   4. Open the /setup link that `docker compose logs foya` prints (or set FOYA_SETUP_ORG_NAME
+#      and FOYA_SETUP_OWNER_EMAIL below and the Owner gets an email).
+#   5. docker compose exec foya /foya doctor   checks DNS, ports, certificates and blocklists.
+#
+# Your own certificate files instead: FOYA_TLS_MODE: direct, FOYA_TLS_CERT and FOYA_TLS_KEY (the
+# paths inside the container), drop FOYA_ACME_TERMS, and mount the files read-only.
+# A proxy in front: compose.traefik.yaml. Postgres instead of SQLite: compose.postgres.yaml.
+services:
+  foya:
+    image: ghcr.io/conquext/foya:0.1.0 # pin a version; upgrading is a new tag here
+    restart: unless-stopped
+    environment:
+      APP_URL: https://mail.northwind.com
+      FOYA_DOMAIN: northwind.com
+      FOYA_SMTP_HOSTNAME: mail.northwind.com
+      FOYA_TLS_MODE: acme
+      # Keeping this line means you accept Let's Encrypt's terms: https://letsencrypt.org/repository/
+      FOYA_ACME_TERMS: agreed
+      FOYA_KEK_FILE: /run/secrets/kek
+      FOYA_PEPPER_FILE: /run/secrets/pepper
+      FOYA_JWT_SEED_FILE: /run/secrets/jwt_seed
+      # FOYA_SETUP_ORG_NAME: Northwind
+      # FOYA_SETUP_OWNER_EMAIL: ada@northwind.com
+    secrets: [kek, pepper, jwt_seed]
+    volumes:
+      - foya-data:/data # the database (certificates included) and stored mail
+    ports:
+      - "443:8443"
+      - "80:8080" # Let's Encrypt's check, and a redirect to https
+      - "25:2525"
+      - "587:2587"
+      - "465:2465"
+      - "993:2993"
+
+secrets:
+  kek: { file: ./secrets/kek }
+  pepper: { file: ./secrets/pepper }
+  jwt_seed: { file: ./secrets/jwt_seed }
+
+volumes:
+  foya-data:

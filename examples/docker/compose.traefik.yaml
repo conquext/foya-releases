@@ -1,0 +1,96 @@
+# Foya behind Traefik: Traefik gets and renews the certificate (here with
+# Cloudflare DNS-01) and routes the web app and each domain's mta-sts host; Foya reads the same
+# certificate from Traefik's acme.json for its mail ports. Mail goes through Traefik as TCP with
+# the PROXY protocol, so Foya still sees each client's real address.
+#
+#   1. secrets as in compose.yaml, plus secrets/cf_dns_token (a Cloudflare token: Zone.DNS edit)
+#   2. mkdir letsencrypt && sudo chown 65532:65532 letsencrypt
+#      Traefik writes acme.json readable by its own user only, so Traefik runs as the same
+#      unprivileged user as Foya (65532) and Foya can read it; neither runs as root.
+#   3. docker compose -f compose.traefik.yaml up -d, then open the /setup link from the logs
+services:
+  traefik:
+    image: traefik:v3.6
+    restart: unless-stopped
+    user: "65532:65532"
+    cap_add: [NET_BIND_SERVICE]
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.websecure.address=:443
+      - --entrypoints.smtp.address=:25
+      - --entrypoints.submission.address=:587
+      - --entrypoints.submissions.address=:465
+      - --entrypoints.imap.address=:993
+      - --certificatesresolvers.letsencrypt.acme.email=admin@northwind.com
+      - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
+      - --certificatesresolvers.letsencrypt.acme.dnschallenge.provider=cloudflare
+    environment:
+      CF_DNS_API_TOKEN_FILE: /run/secrets/cf_dns_token
+    secrets: [cf_dns_token]
+    ports: ["80:80", "443:443", "25:25", "587:587", "465:465", "993:993"]
+    volumes:
+      # Reading the Docker socket needs its group: add `group_add: ["<docker gid>"]` here, or use
+      # Traefik's file provider with the labels below written as foya.yml (`foya proxy-config traefik` prints it).
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./letsencrypt:/letsencrypt
+
+  foya:
+    image: ghcr.io/conquext/foya:0.1.0
+    restart: unless-stopped
+    environment:
+      APP_URL: https://mail.northwind.com
+      FOYA_DOMAIN: northwind.com
+      FOYA_SMTP_HOSTNAME: mail.northwind.com
+      FOYA_TLS_MODE: proxy
+      FOYA_TLS_SOURCE: traefik:/letsencrypt/acme.json
+      # Traefik's address on the compose network: its forwarded headers and PROXY headers count.
+      FOYA_TRUSTED_PROXIES: 172.16.0.0/12
+      FOYA_PROXY_PROTOCOL: smtp,submission,submissions,imap
+      FOYA_KEK_FILE: /run/secrets/kek
+      FOYA_PEPPER_FILE: /run/secrets/pepper
+      FOYA_JWT_SEED_FILE: /run/secrets/jwt_seed
+    secrets: [kek, pepper, jwt_seed]
+    volumes:
+      - foya-data:/data
+      - ./letsencrypt:/letsencrypt:ro
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.foya.rule=Host(`mail.northwind.com`) || Host(`mta-sts.northwind.com`)
+      - traefik.http.routers.foya.entrypoints=websecure
+      - traefik.http.routers.foya.tls.certresolver=letsencrypt
+      - traefik.http.services.foya.loadbalancer.server.port=8080
+      # Mail as TCP, PROXY protocol v2 to Foya. 465 and 993 pass TLS through to Foya.
+      - traefik.tcp.routers.foya-smtp.entrypoints=smtp
+      - traefik.tcp.routers.foya-smtp.rule=HostSNI(`*`)
+      - traefik.tcp.routers.foya-smtp.service=foya-smtp
+      - traefik.tcp.services.foya-smtp.loadbalancer.server.port=2525
+      - traefik.tcp.services.foya-smtp.loadbalancer.proxyprotocol.version=2
+      - traefik.tcp.routers.foya-submission.entrypoints=submission
+      - traefik.tcp.routers.foya-submission.rule=HostSNI(`*`)
+      - traefik.tcp.routers.foya-submission.service=foya-submission
+      - traefik.tcp.services.foya-submission.loadbalancer.server.port=2587
+      - traefik.tcp.services.foya-submission.loadbalancer.proxyprotocol.version=2
+      - traefik.tcp.routers.foya-submissions.entrypoints=submissions
+      - traefik.tcp.routers.foya-submissions.rule=HostSNI(`mail.northwind.com`)
+      - traefik.tcp.routers.foya-submissions.tls.passthrough=true
+      - traefik.tcp.routers.foya-submissions.service=foya-submissions
+      - traefik.tcp.services.foya-submissions.loadbalancer.server.port=2465
+      - traefik.tcp.services.foya-submissions.loadbalancer.proxyprotocol.version=2
+      - traefik.tcp.routers.foya-imap.entrypoints=imap
+      - traefik.tcp.routers.foya-imap.rule=HostSNI(`mail.northwind.com`)
+      - traefik.tcp.routers.foya-imap.tls.passthrough=true
+      - traefik.tcp.routers.foya-imap.service=foya-imap
+      - traefik.tcp.services.foya-imap.loadbalancer.server.port=2993
+      - traefik.tcp.services.foya-imap.loadbalancer.proxyprotocol.version=2
+
+secrets:
+  kek: { file: ./secrets/kek }
+  pepper: { file: ./secrets/pepper }
+  jwt_seed: { file: ./secrets/jwt_seed }
+  cf_dns_token: { file: ./secrets/cf_dns_token }
+
+volumes:
+  foya-data:
